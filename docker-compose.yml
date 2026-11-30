@@ -37,6 +37,24 @@ services:
       db:
         condition: service_healthy
 
+  migrator:
+    build:
+      context: ./backend
+      dockerfile: cmd/migrator/Dockerfile
+    profiles: ["migrate"]
+    command: ["-workers", "4"]
+    volumes:
+      - ./migration-results:/out
+    environment:
+      MIGRATION_RESULT_FOLDER: /out
+      APP_DATABASE_URL: postgres://dev_user:dev_postgres@db:5432/lineview_db?sslmode=disable
+      DEST_DATABASE_URL: postgres://dev_user:dev_postgres@ironValeDb:5432/lineview_ironvale_db?sslmode=disable
+    depends_on:
+      db:
+        condition: service_healthy
+      ironValeDb:
+        condition: service_healthy
+
   db:
     image: postgres:18-alpine
     container_name: postgres_db

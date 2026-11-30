@@ -39,7 +39,7 @@ func newMachineSpec() spec[machine] {
 			ORDER BY id ASC`, table, machineFilter),
 		fetchQuery: fmt.Sprintf(`
 			SELECT %s FROM %s
-			WHERE %s AND id > $3::uuid
+			WHERE %s AND id >= $3::uuid
 			ORDER BY id ASC
 			LIMIT $4`, cols, table, machineFilter),
 		rowMapper: func(m machine) []any {
@@ -51,6 +51,7 @@ func newMachineSpec() spec[machine] {
 				m.CreatedAt,
 			}
 		},
+		timeColumn: "created_at",
 	}
 }
 
