@@ -40,7 +40,7 @@ func newInspectionResultSpec() spec[inspectionResult] {
 			ORDER BY id ASC`, table, inspectionResultFilter),
 		fetchQuery: fmt.Sprintf(`
 			SELECT %s FROM %s
-			WHERE %s AND id > $3::uuid
+			WHERE %s AND id >= $3::uuid
 			ORDER BY id ASC
 			LIMIT $4`, cols, table, inspectionResultFilter),
 		rowMapper: func(ir inspectionResult) []any {
@@ -53,6 +53,7 @@ func newInspectionResultSpec() spec[inspectionResult] {
 				ir.InspectedAt,
 			}
 		},
+		timeColumn: "inspected_at",
 	}
 }
 
