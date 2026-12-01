@@ -1,0 +1,39 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: loader
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: loader
+          image: lineview/loader:v1.0
+          imagePullPolicy: IfNotPresent
+          args: ["-workers", "4", "-reset"]
+          env:
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: user
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: password
+            - name: DB_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: db
+            - name: DATABASE_URL
+              value: "postgres://$(DB_USER):$(DB_PASSWORD)@postgres-headless:5432/$(DB_NAME)?sslmode=disable"
+          volumeMounts:
+            - name: data
+              mountPath: /out
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: loadtest-data

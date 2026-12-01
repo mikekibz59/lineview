@@ -1,0 +1,123 @@
+# Tenant data migrator: Secret + PVC + Job
+#
+# Run:
+#   kubectl apply -f migrator-k8s.yaml
+#   kubectl logs -f job/migrator
+#
+# Re-run / resume (the PVC and its result files are kept):
+#   kubectl delte job migrator
+#   kubectl apply -f migrator-k8s.yml
+#
+# Reset completely (deletes the success/error files, so tables copy again):
+#   kubectl delete job migrator && kubectl delete pvc migrator-results
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: migrator-secrets
+  labels:
+    app: migrator
+type: Opaque
+stringData:
+  APP_DATABASE_URL: postgres://dev_user:dev_postgres@postgres-headless:5432/lineview_db?sslmode=disable
+  DEST_DATABASE_URL: postgres://dev_user:dev_postgres@ironval-postgres-headless:5432/lineview_ironvale_db?sslmode=disable
+  TENANT_ID:
+
+---
+# Holds the *_success.json and *_errors.json files between runs.
+# This is what makes retry and resume work, so it must outlive the job
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: migrator-results
+  labels:
+    app: migrator
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrator
+  labels:
+    app: migrator
+spec:
+  completions: 1
+  parallelism: 1
+  backoffLimit: 0
+  activeDeadlineSeconds: 14400 #kill after 4h
+  template:
+    metadata:
+      labels:
+        app: migrator
+    spec:
+      restartPolicy: Never
+      # The tool catches SIGTERM, finishes in-flight batches and writes its result files.
+      # Give it time to do that before kubernetes sends SIGKILL.
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: migrator
+          image: lineview/migrator:v1.0
+          imagePullPolicy: IfNotPresent
+          args: ["-workers", "4"]
+          env:
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: user
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: password
+            - name: APP_DB_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: db
+            - name: DEST_DB_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: ironvale_db
+            - name: TENANT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: migrator-secrets
+                  key: TENANT_ID
+            - name: APP_DATABASE_URL
+              value: "postgres://$(DB_USER):$(DB_PASSWORD)@postgres-headless:5432/$(APP_DB_NAME)?sslmode=disable"
+            - name: DEST_DATABASE_URL
+              value: "postgres://$(DB_USER):$(DB_PASSWORD)@ironvale-db-postgres-headless:5432/$(DEST_DB_NAME)?sslmode=disable"
+            - name: MIGRATION_RESULT_FOLDER
+              value: /out
+
+          volumeMounts:
+            - name: results
+              mountPath: /out
+
+          resources:
+            requests:
+              cpu: 500m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+
+      volumes:
+        - name: results
+          persistentVolumeClaim:
+            claimName: migrator-results

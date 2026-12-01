@@ -1,0 +1,99 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: ironvale-db-postgres
+spec:
+  serviceName: "ironvale-db-postgres-headless"
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ironvale-db-postgres
+  template:
+    metadata:
+      labels:
+        app: ironvale-db-postgres
+    spec:
+      containers:
+        - name: ironvale-db-postgres
+          image: lineview/postgres-db:v1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5432
+              name: postgres
+          env:
+            - name: POSTGRES_DB
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: ironvale_db
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: user
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: password
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            limits:
+              cpu: "1"
+              memory: 1Gi
+            requests:
+              cpu: "250m"
+              memory: 512Mi
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql
+            - name: dshm
+              mountPath: /dev/shm
+      volumes:
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 256Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: postgres-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 10Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ironvale-db-postgres-headless
+  labels:
+    app: ironvale-db-postgres
+spec:
+  clusterIP: None
+  selector:
+    app: ironvale-db-postgres
+  ports:
+    - port: 5432
+      name: postgres
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ironvale-db-postgres
+  labels:
+    app: ironvale-db-postgres
+spec:
+  selector:
+    app: ironvale-db-postgres
+  ports:
+    - port: 5432
+      targetPort: postgres
+      name: postgres
