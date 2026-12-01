@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: locust-env
+data:
+  TOKENS_PATH: /data/tokens.json
+  WINDOW_DAYS: "7"
+  VICTIM_USERS: "3"
+  NEIGHBOUR_USERS: "0"

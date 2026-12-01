@@ -1,0 +1,36 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: locust-worker
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: locust-worker
+  template:
+    metadata:
+      labels:
+        app: loucst-worker
+    spec:
+      containers:
+        - name: locust
+          image: lineview/locust:v1.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - "-f"
+            - "/mnt/locust/locustfile.py"
+            - "--worker"
+            - "--master-host"
+            - "locust-master"
+          envFrom:
+            - configMapRef:
+                name: locust-env
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+      volume:
+        - name: data
+          persistentVolumeClaim:
+            claimName: loadtest-data
+            readOnly: true
