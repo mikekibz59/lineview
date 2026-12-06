@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/georgysavva/scany/v2/pgxscan"
 	"github.com/google/uuid"
@@ -88,6 +89,7 @@ func LoadOpts(tenantID string, workers, batchSize int, cutoffDate string) (opts,
 
 type runner interface {
 	Run(ctx context.Context) error
+	Verify(ctx context.Context) error
 	tableName() string
 }
 
@@ -128,6 +130,47 @@ func (t *Table[T]) Run(ctx context.Context) error {
 	}
 }
 
+// Should only be ran after, all migrations have happen.
+// If no errors is return, then them migration was successful.
+func (t *Table[T]) Verify(ctx context.Context) error {
+	if fileExists(t.errorsPath()) {
+		return fmt.Errorf("[%s]: Please address errors in %s before verifying migration", t.tableName(), t.errorsPath())
+	}
+
+	successLogs, err := loadJSON[BatchSuccessLog](t.successPath())
+	if err != nil {
+		return fmt.Errorf("[%s]: Couldn't load success file: %w", err)
+	}
+	cutoff := successLogs.Metadata.CutoffDate
+	maxLimit := 0
+	srcBatchMap := make(map[uuid.UUID]string)
+	var batchIds []uuid.UUID
+	for _, batch := range successLogs.Data {
+		batchIds = append(batchIds, batch.BatchID)
+		maxLimit = max(maxLimit, batch.BatchSize)
+		srcBatchMap[batch.BatchID] = batch.Hash
+	}
+
+	destHashMap, err := t.hash(ctx, t.destPool, batchIds, cutoff, maxLimit)
+	if err != nil {
+		return fmt.Errorf("[%s]: Error occured while hash destination batches for verification: %w", t.tableName(), err)
+	}
+	problems := []string{}
+	for _, b := range successLogs.Data {
+		destHash, ok := destHashMap[b.BatchID]
+		switch {
+		case !ok:
+			problems = append(problems, fmt.Sprintf("batch %s: no rows on destination", b.BatchID))
+		case destHash != b.Hash:
+			problems = append(problems, fmt.Sprintf("batch %s: hash mismatch (src %s, dest %s)", b.BatchID, b.Hash, destHash))
+		}
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("[%s] %d batches failed verification:\n%s", t.tableName(), len(problems), strings.Join(problems, "\n"))
+	}
+	return nil
+}
+
 func (t *Table[T]) fetchBatch(ctx context.Context) ([]uuid.UUID, error) {
 	var batch []uuid.UUID
 	err := pgxscan.Select(ctx, t.appPool, &batch, t.batchQuery, t.opts.tenantID, t.opts.cutoffDate, t.opts.batchSize)
@@ -156,7 +199,7 @@ func (t *Table[T]) runBatch(
 		return nil
 	}
 
-	hashMap, err := t.hash(ctx, t.appPool, []uuid.UUID{batchID})
+	hashMap, err := t.hash(ctx, t.appPool, []uuid.UUID{batchID}, t.opts.cutoffDate, t.opts.batchSize)
 	if err != nil {
 		return t.recordErr(batchID, batchSize, err, stopOnFatal)
 	}
@@ -406,7 +449,7 @@ func (t *Table[T]) tableName() string {
 }
 
 // hash computes per-batch
-func (t *Table[T]) hash(ctx context.Context, pool *pgxpool.Pool, batchIds []uuid.UUID) (map[uuid.UUID]string, error) {
+func (t *Table[T]) hash(ctx context.Context, pool *pgxpool.Pool, batchIds []uuid.UUID, cutoffDate string, batchSize int) (map[uuid.UUID]string, error) {
 	type BatchHash struct {
 		BatchID uuid.UUID
 		Hash    string
@@ -424,7 +467,7 @@ func (t *Table[T]) hash(ctx context.Context, pool *pgxpool.Pool, batchIds []uuid
 			SELECT id, (%s)::text AS row_text
 			FROM %s
 			WHERE tenant_id = $2
-			 AND id > cursor_id.id
+			 AND id >= cursor_id.id
 			 AND %s <= $3
 			ORDER BY id ASC
 			LIMIT $4
@@ -432,7 +475,7 @@ func (t *Table[T]) hash(ctx context.Context, pool *pgxpool.Pool, batchIds []uuid
 		GROUP BY cursor_id.id
 	`, t.columnsToString(), t.tableName(), t.timeColumn)
 
-	rows, err := pool.Query(ctx, query, batchIds, t.opts.tenantID, t.opts.cutoffDate, t.opts.batchSize)
+	rows, err := pool.Query(ctx, query, batchIds, t.opts.tenantID, cutoffDate, batchSize)
 	if err != nil {
 		return nil, fmt.Errorf("query batch hashes: %w", err)
 	}
@@ -461,6 +504,7 @@ func run() error {
 	workers := flag.Int("workers", 4, "concurrent COPY workers (= pool connections")
 	cutoffDate := flag.String("cutoff-date", "2026-09-28 23:59:59", "cutoff datetime for retrieving data to be copied")
 	tenantID := flag.String("tenant-id", os.Getenv("TENANT_ID"), "UUID of the tenant to migrate (or set TENANT_ID")
+	verify := flag.Bool("verify", false, "verify batch hashes against expected values")
 	flag.Parse()
 
 	if *tenantID == "" {
@@ -514,13 +558,30 @@ func run() error {
 		MachineTable(tenant.ID, *workers, MACHINE_BATCH_SIZE, *cutoffDate, appPool, destPool),
 		InspectionResultTable(tenant.ID, *workers, INSPECTION_RESULTS_BATCH_SIZE, *cutoffDate, appPool, destPool),
 	}
-	for i, tb := range tables {
-		log.Printf("=== table %d/%d: %s ===", i+1, len(tables), tb.tableName())
-		if err := tb.Run(ctx); err != nil {
-			return err
+
+	if *verify {
+		start := time.Now()
+		for i, tb := range tables {
+			tableStart := time.Now()
+			log.Printf("=== verifying table %d/%d: %s (tenant %s, cutoff %s) ===",
+				i+1, len(tables), tb.tableName(), *tenantID, *cutoffDate)
+			if err := tb.Verify(ctx); err != nil {
+				return fmt.Errorf("verification failed on %s after %s: %w",
+					tb.tableName(), time.Since(tableStart).Round(time.Millisecond), err)
+			}
+			log.Printf("[%s] verified OK in %s", tb.tableName(), time.Since(tableStart).Round(time.Millisecond))
 		}
+		log.Printf("migration verified: all %d tables match the source hashes (took %s)",
+			len(tables), time.Since(start).Round(time.Millisecond))
+	} else {
+		for i, tb := range tables {
+			log.Printf("=== table %d/%d: %s ===", i+1, len(tables), tb.tableName())
+			if err := tb.Run(ctx); err != nil {
+				return err
+			}
+		}
+		log.Printf("migration finished: all %d tables copied", len(tables))
 	}
-	log.Printf("migration finished: all %d tables copied", len(tables))
 	return nil
 }
 
