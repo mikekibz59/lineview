@@ -10,7 +10,7 @@ spec:
   template:
     metadata:
       labels:
-        app: loucst-worker
+        app: locust-worker
     spec:
       containers:
         - name: locust
@@ -29,7 +29,11 @@ spec:
             requests:
               cpu: 250m
               memory: 256Mi
-      volume:
+          volumeMounts:
+            - name: data
+              mountPath: /data
+              readOnly: true
+      volumes:
         - name: data
           persistentVolumeClaim:
             claimName: loadtest-data
