@@ -7,36 +7,36 @@ spec:
   selector:
     matchLabels:
       app: locust-master
-    template:
-      metadata:
-        labels:
-          app: locust-master
-      spec:
-        containers:
-          - name: locust
-            image: lineview/locust:v1.0
-            imagePullPolicy: IfNotPresent
-            args:
-              - "f"
-              - "/mnt/locust/locustfile.py"
-              - "--master"
-              - "--host"
-              - "http://api:8080"
-            envFrom:
-              - configMapRef:
-                  name: locust-env
-            ports:
-              - containerPort: 8089
-              - containerPort: 5557
-            volumeMounts:
-              - name: data
-                mountPath: /data
-                readOnly: true
-        volumes:
-          - name: data
-            persistentVolumeClaim:
-              claimName: loadtest-data
+  template:
+    metadata:
+      labels:
+        app: locust-master
+    spec:
+      containers:
+        - name: locust
+          image: lineview/locust:v1.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - "-f"
+            - "/mnt/locust/locustfile.py"
+            - "--master"
+            - "--host"
+            - "http://api:8080"
+          envFrom:
+            - configMapRef:
+                name: locust-env
+          ports:
+            - containerPort: 8089
+            - containerPort: 5557
+          volumeMounts:
+            - name: data
+              mountPath: /data
               readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: loadtest-data
+            readOnly: true
 ---
 apiVersion: v1
 kind: Service

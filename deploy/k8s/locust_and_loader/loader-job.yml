@@ -30,9 +30,11 @@ spec:
                   key: db
             - name: DATABASE_URL
               value: "postgres://$(DB_USER):$(DB_PASSWORD)@postgres-headless:5432/$(DB_NAME)?sslmode=disable"
+            - name: TOKENS_PATH
+              value: /data/tokens.json
           volumeMounts:
-            - name: data
-              mountPath: /out
+            - mountPath: /data
+              name: data
       volumes:
         - name: data
           persistentVolumeClaim:
