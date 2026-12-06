@@ -1,0 +1,89 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrator-verify
+  labels:
+    app: migrator
+spec:
+  completions: 1
+  parallelism: 1
+  backoffLimit: 0
+  activeDeadlineSeconds: 14400 # kill after 4h
+  template:
+    metadata:
+      labels:
+        app: migrator
+    spec:
+      restartPolicy: Never
+      # The tool catches SIGTERM, finishes in-flight batches and writes its result files.
+      # Give it time to do that before kubernetes sends SIGKILL.
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: migrator
+          # Bump the tag on every rebuild, then:
+          #   kind load docker-image lineview/migrator:v1.1 --name lineview
+          image: lineview/migrator:v1.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - "-workers"
+            - "4"
+            - "-cutoff-date"
+            # Set AFTER the newest row of the tenant:
+            #   select max(inspected_at) from inspection_results where tenant_id = '<id>';
+            - "2026-12-31 23:59:59"
+            - "-verify"
+          env:
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: user
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: password
+            - name: APP_DB_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: db
+            - name: DEST_DB_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: db
+            - name: TENANT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: migrator-secrets
+                  key: TENANT_ID
+            - name: APP_DATABASE_URL
+              value: "postgres://$(DB_USER):$(DB_PASSWORD)@postgres-headless:5432/$(APP_DB_NAME)?sslmode=disable"
+            - name: DEST_DATABASE_URL
+              value: "postgres://$(DB_USER):$(DB_PASSWORD)@ironvale-db-postgres-headless:5432/$(DEST_DB_NAME)?sslmode=disable"
+            - name: MIGRATION_RESULT_FOLDER
+              value: /out
+          volumeMounts:
+            - name: results
+              mountPath: /out
+          resources:
+            requests:
+              cpu: "1"
+              memory: 2Gi
+            limits:
+              memory: 4Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: results
+          persistentVolumeClaim:
+            claimName: migrator-results

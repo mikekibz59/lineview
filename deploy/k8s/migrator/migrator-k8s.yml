@@ -1,31 +1,16 @@
-# Tenant data migrator: Secret + PVC + Job
-#
-# Run:
-#   kubectl apply -f migrator-k8s.yaml
-#   kubectl logs -f job/migrator
-#
-# Re-run / resume (the PVC and its result files are kept):
-#   kubectl delte job migrator
-#   kubectl apply -f migrator-k8s.yml
-#
-# Reset completely (deletes the success/error files, so tables copy again):
-#   kubectl delete job migrator && kubectl delete pvc migrator-results
----
+# Apply order: Secret, PVC, Job.
+# To re-run, delete only the Job (kubectl delete job migrator). Deleting this
+# whole file also deletes the PVC and the manifests (success/error files) in it.
 apiVersion: v1
 kind: Secret
 metadata:
   name: migrator-secrets
-  labels:
-    app: migrator
 type: Opaque
 stringData:
-  APP_DATABASE_URL: postgres://dev_user:dev_postgres@postgres-headless:5432/lineview_db?sslmode=disable
-  DEST_DATABASE_URL: postgres://dev_user:dev_postgres@ironval-postgres-headless:5432/lineview_ironvale_db?sslmode=disable
-  TENANT_ID:
-
+  # Must be Ironvale's id in THIS cluster (ids change after a loader -reset).
+  # select id, name from tenants;
+  TENANT_ID: "01a23849-c343-751c-9457-f2ae9ab65938"
 ---
-# Holds the *_success.json and *_errors.json files between runs.
-# This is what makes retry and resume work, so it must outlive the job
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -48,7 +33,7 @@ spec:
   completions: 1
   parallelism: 1
   backoffLimit: 0
-  activeDeadlineSeconds: 14400 #kill after 4h
+  activeDeadlineSeconds: 14400 # kill after 4h
   template:
     metadata:
       labels:
@@ -65,9 +50,17 @@ spec:
         fsGroup: 10001
       containers:
         - name: migrator
+          # Bump the tag on every rebuild, then:
+          #   kind load docker-image lineview/migrator:v1.1 --name lineview
           image: lineview/migrator:v1.0
           imagePullPolicy: IfNotPresent
-          args: ["-workers", "4"]
+          args:
+            - "-workers"
+            - "4"
+            - "-cutoff-date"
+            # Set AFTER the newest row of the tenant:
+            #   select max(inspected_at) from inspection_results where tenant_id = '<id>';
+            - "2026-12-31 23:59:59"
           env:
             - name: DB_USER
               valueFrom:
@@ -88,7 +81,7 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: postgres-secret
-                  key: ironvale_db
+                  key: db
             - name: TENANT_ID
               valueFrom:
                 secretKeyRef:
@@ -100,23 +93,20 @@ spec:
               value: "postgres://$(DB_USER):$(DB_PASSWORD)@ironvale-db-postgres-headless:5432/$(DEST_DB_NAME)?sslmode=disable"
             - name: MIGRATION_RESULT_FOLDER
               value: /out
-
           volumeMounts:
             - name: results
               mountPath: /out
-
           resources:
             requests:
-              cpu: 500m
-              memory: 256Mi
+              cpu: "1"
+              memory: 2Gi
             limits:
-              memory: 1Gi
+              memory: 4Gi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-
       volumes:
         - name: results
           persistentVolumeClaim:
