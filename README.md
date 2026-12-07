@@ -267,3 +267,131 @@ Locust settings (environment variables read by `locustfile.py`): `TENANTS`(comma
 - `tokens.json not found` **from locust**: run the loader first.
 - **A Locust run reports 0 leak in unsafe mode**: check the `listening` log lines. Almost certainly the API was recreated in safe mode.
 - **Different numbers from mine**: expected, Timing depends on your hardware,Docker, and what else is running. The row count in section 1 should match exactly.
+
+
+# Blog 2: Moving Ironvale to its own database
+## Lineview: building and loading the images
+
+This covers how the container images are built and made available to a local
+[kind](https://kind.sigs.k8s.io/) cluster. No registry is needed: images are built
+with Docker and loaded straight into the cluster's nodes. A registry works too, and
+the section at the end shows what changes.
+
+## Prerequisites
+
+- Docker
+- [kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation) and `kubectl`
+
+Create the cluster once (the commands below assume it is named `lineview`):
+
+```bash
+kind create cluster --name lineview
+```
+
+## Images
+
+| Image | Built from | Used by |
+|---|---|---|
+| `lineview/postgres-db:v1.0` | `db/` (Dockerfile + `init/`) | main Postgres StatefulSet and the Ironvale StatefulSet |
+| `lineview/migrator:v1.1` | `<path to the migrator>` | migrator and verify Jobs |
+| `<api image>` | `<path to the API>` | `lineview-api` Deployment |
+| `<loader image>` | `<path to the loader>` | loader Job |
+| `lineview/locust:v1.0` | `<path to locust/>` | Locust master and workers (`locustfile.py` and `noisy.py` live in the image) |
+
+Replace the `<...>` entries with your own paths and image names, and adjust the
+build paths below if your layout differs.
+
+## 1. Build
+
+Run each build from the repository root. The build context must contain everything
+the Dockerfile copies.
+
+```bash
+# Postgres with the schema baked in
+docker build -t lineview/postgres-db:v1.0 db/
+
+# Migrator
+docker build -t lineview/migrator:v1.0 <path to the migrator>
+
+# API, loader and Locust follow the same pattern
+docker build -t <api image> <path to the API>
+docker build -t <loader image> <path to the loader>
+docker build -t lineview/locust:v1.0 <path to locust/>
+```
+
+The Postgres image is the official one plus the init scripts:
+
+```dockerfile
+FROM postgres:18-alpine
+
+# Copy the local init folder contents directly into the image's auto-run directory
+COPY init/ /docker-entrypoint-initdb.d/
+```
+
+The scripts (`01-roles.sql`, `02-schema.sql`, `03-auth.sql`, `04-rls.sql`, `05-tenant-db.sql`) run in
+filename order, **only when the data directory is empty**. Rebuilding the image does
+not change a database that already has a volume. To re-run them, delete that
+database's PVC so the next start begins empty (check which claim you are deleting).
+
+## 2. Load into kind
+
+A kind node is a Docker container with its own image store, so images built on your
+machine are not visible to the cluster until you load them:
+
+```bash
+kind load docker-image lineview/postgres-db:v1.0       --name lineview
+kind load docker-image lineview/migrator:v1.0          --name lineview
+kind load docker-image lineview/api:v1.0               --name lineview
+kind load docker-image lineview/loader:v1.0            --name lineview
+kind load docker-image lineview/locust:v1.0            --name lineview
+kind load docker-image lineview/postgres-db:v1.0       --name lineview
+```
+
+Check that the node has them:
+
+```bash
+docker exec lineview-control-plane crictl images | grep lineview
+```
+
+## 3. Reference them in the manifests
+
+Because the images exist only on the node, Kubernetes must not try to pull them:
+
+```yaml
+image: lineview/migrator:v1.1
+imagePullPolicy: IfNotPresent   # or Never, to fail loudly if the image was not loaded
+```
+
+## Gotchas
+
+- **`ErrImagePull` or `ImagePullBackOff`**: the image was not loaded, or the tag in
+  the manifest differs from the tag you loaded. A tag that exists only on your machine
+  cannot be pulled from Docker Hub, so the error is expected until `kind load` has run.
+- **Use a new tag for every rebuild** (`v1.0`, `v1.1`, ...). With `IfNotPresent`, a pod
+  keeps using whatever the node already has under that tag, so reusing a tag can leave
+  you running an old build.
+- **Avoid `:latest`.** Kubernetes defaults to `imagePullPolicy: Always` for it, which
+  tries to pull from a registry.
+- **Recreating the cluster** (`kind delete cluster`) removes the loaded images and all
+  volumes. Load the images again after creating a new one.
+
+## Using a registry instead
+
+The build step is the same. Instead of `kind load`, tag the image with a registry name,
+push it, and point the manifests at the full name:
+
+```bash
+docker tag  lineview/migrator:v1.0 ghcr.io/<user>/lineview-migrator:v1.0
+docker push ghcr.io/<user>/lineview-migrator:v1.0
+```
+
+```yaml
+image: ghcr.io/<user>/lineview-migrator:v1.1
+imagePullPolicy: IfNotPresent   # use Always if you re-push the same tag
+```
+
+For a private registry, also create a pull secret
+(`kubectl create secret docker-registry ...`) and reference it under
+`imagePullSecrets` in the pod spec. kind's documentation also describes running a
+local registry on `localhost:5001` that the cluster can pull from, if you want a
+registry without leaving your machine.
