@@ -26,7 +26,7 @@ func classifyErr(err error) Kind {
 		case "22", "23", "40": // data, integrity, serialization/deadlock
 			return KindBatch
 		}
-		if pgErr.Code == "55PO3" { // lock not available 
+		if pgErr.Code == "55P03" { // lock not available 
 			return KindBatch
 		}
 		return KindFatal // 08, 28, 53, 58, XX, 25, 3D, 3F, 42, unknown
