@@ -1,0 +1,121 @@
+# Separate Locust master + workers for noisy.py. The existing locust-master/worker
+# (locustfile.py) are left alone; scale them to 0 while this one runs.
+#
+# Set the image first:
+#   IMG=$(kubectl get deploy locust-master -o jsonpath='{.spec.template.spec.containers[0].image}')
+#   sed -i "s|REPLACE_WITH_LOCUST_IMAGE|$IMG|" locust-noisy.yaml
+#
+# noisy.py path below (/mnt/locust/noisy.py) matches your compose command; change it
+# if the image keeps the file somewhere else.
+#
+# VICTIM_USERS / NEIGHBOUR_USERS are read when noisy.py is imported, so they must be
+# identical on the master AND every worker. Change them for all three with:
+#   kubectl set env deploy/locust-noisy-master deploy/locust-noisy-worker NEIGHBOUR_USERS=0
+apiVersion: v1
+kind: Service
+metadata:
+  name: locust-noisy-master
+  labels:
+    app: locust-noisy
+spec:
+  selector:
+    app: locust-noisy
+    role: master
+  ports:
+    - name: web
+      port: 8089
+      targetPort: 8089
+    - name: workers
+      port: 5557
+      targetPort: 5557
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: locust-noisy-master
+  labels:
+    app: locust-noisy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: locust-noisy
+      role: master
+  template:
+    metadata:
+      labels:
+        app: locust-noisy
+        role: master
+    spec:
+      containers:
+        - name: locust
+          image: lineview/locust:v1.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - "-f"
+            - "/mnt/locust/noisy.py"
+            - "--master"
+            - "--host"
+            - "http://lineview-api-svc"
+          env:
+            - name: VICTIM_USERS,
+              value: "3"
+            - name: NEIGHBOUR_USERS
+              value: "20"
+            - name: TOKENS_PATH
+              value: /data/tokens.json
+          ports:
+            - containerPort: 8089
+            - containerPort: 5557
+          volumeMounts:
+            - name: tokens
+              mountPath: /data
+              readOnly: true
+      volumes:
+        - name: tokens
+          persistentVolumeClaim:
+            claimName: loadtest-data
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: locust-noisy-worker
+  labels:
+    app: locust-noisy
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: locust-noisy
+      role: worker
+  template:
+    metadata:
+      labels:
+        app: locust-noisy
+        role: worker
+    spec:
+      containers:
+        - name: locust
+          image: lineview/locust:v1.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - "-f"
+            - "/mnt/locust/noisy.py"
+            - "--worker"
+            - "--master-host"
+            - "locust-noisy-master"
+          env:
+            - name: VICTIM_USERS,
+              value: "3"
+            - name: NEIGHBOUR_USERS
+              value: "20"
+            - name: TOKENS_PATH
+              value: /data/tokens.json
+          volumeMounts:
+            - name: tokens
+              mountPath: /data
+              readOnly: true
+      volumes:
+        - name: tokens
+          persistentVolumeClaim:
+            claimName: loadtest-data

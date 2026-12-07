@@ -10,9 +10,12 @@ services:
       AUTH_DATABASE_URL: postgres://lineview_auth:dev_auth@db:5432/lineview_db?sslmode=disable
       TENANT_MODE: ${TENANT_MODE:-safe}
       APP_MAX_CONNS: "10"
-      IRONVALE_DATABASE_URL: postgres://lineview_app:dev_app@ironValeDb:5431/lineview_ironvale_db?sslmode=disable
+      IRONVALE_DATABASE_URL: postgres://lineview_app:dev_app@ironValeDb:5431/lineview_db?sslmode=disable
+      DEDICATED_DB_URLS: '{"ironvale":"postgres://dev_user:dev_postgres@ironValeDb:5432/lineview_db?sslmode=disable"}'
     depends_on:
       db:
+        condition: service_healthy
+      ironValeDb:
         condition: service_healthy
     deploy:
       resources:
@@ -48,7 +51,7 @@ services:
     environment:
       MIGRATION_RESULT_FOLDER: /out
       APP_DATABASE_URL: postgres://dev_user:dev_postgres@db:5432/lineview_db?sslmode=disable
-      DEST_DATABASE_URL: postgres://dev_user:dev_postgres@ironValeDb:5432/lineview_ironvale_db?sslmode=disable
+      DEST_DATABASE_URL: postgres://dev_user:dev_postgres@ironValeDb:5432/lineview_db?sslmode=disable
     depends_on:
       db:
         condition: service_healthy
