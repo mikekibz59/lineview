@@ -22,20 +22,54 @@ spec:
             - containerPort: 8080
               name: http
           env:
+            - name: AUTH_USER
+              valueFrom:
+                secretKeyRef:
+                  name: lineview-db-secret
+                  key: AUTH_USER
+            - name: APP_USER
+              valueFrom:
+                secretKeyRef:
+                  name: lineview-db-secret
+                  key: APP_USER
+            - name: APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: lineview-db-secret
+                  key: APP_PASSWORD
+            - name: AUTH_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: lineview-db-secret
+                  key: AUTH_PASSWORD
+            - name: APP_DB
+              valueFrom:
+                secretKeyRef:
+                  name: lineview-db-secret
+                  key: APP_DB
+            - name: APP_DB_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: lineview-db-secret
+                  key: APP_DB_HOST
+            - name: IRONVALE_DB_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: lineview-db-secret
+                  key: IRONVALE_DB_HOST
+
+            - name: IRONVALE_DATABASE_URL
+              value: "postgres://$(APP_USER):$(APP_PASSWORD)@$(IRONVALE_DB_HOST):5432/$(APP_DB)?sslmode=disable"
             - name: APP_DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: lineview-db-secret
-                  key: app_database_url
+              value: "postgres://$(APP_USER):$(APP_PASSWORD)@$(APP_DB_HOST):5432/$(APP_DB)?sslmode=disable"
             - name: AUTH_DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: lineview-db-secret
-                  key: auth_database_url
+              value: "postgres://$(AUTH_USER):$(AUTH_PASSWORD)@$(APP_DB_HOST):5432/$(APP_DB)?sslmode=disable"
             - name: TENANT_MODE
               value: "safe"
             - name: APP_MAX_CONNS
               value: "10"
+            - name: DEDICATED_DB_URLS
+              value: '{"ironvale":"$(IRONVALE_DATABASE_URL)"}'
           resources:
             requests:
               cpu: "100m"

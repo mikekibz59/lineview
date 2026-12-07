@@ -12,6 +12,7 @@ import (
 type Session struct {
 	TenantID string
 	UserID   string
+	DB string // "shared", or a db_key from auth.tenant_databases?
 }
 
 type ctxKey struct{}
@@ -37,11 +38,12 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 		err = s.authPool.QueryRow(
 			r.Context(),
 			`
-				SELECT tenant_id::text, user_id::text
-				FROM auth.sessions
-				WHERE token_hash = $1 AND expires_at > now();
+				SELECT s.tenant_id::text, s.user_id::text, COALESCE(d.db_key, 'shared')
+				FROM auth.sessions s
+				LEFT JOIN auth.tenant_databases d ON d.tenant_id = s.tenant_id
+				WHERE s.token_hash = $1 AND s.expires_at > now();
 			`,
-			h[:]).Scan(&sess.TenantID, &sess.UserID)
+			h[:]).Scan(&sess.TenantID, &sess.UserID, &sess.DB)
 
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)

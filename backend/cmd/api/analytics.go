@@ -43,7 +43,11 @@ ORDER BY defect_rate DESC;
 
 func (s *Server) defectRateByProduct(w http.ResponseWriter, r *http.Request) {
 	sess, _ := sessionFrom(r.Context())
-
+	pool, ok := s.poolFor(sess)
+	if !ok {
+		http.Error(w, "unkown DB in session", http.StatusInternalServerError)
+		return
+	}
 	from, to := time.Unix(0, 0).UTC(), time.Now().UTC().Add(24*time.Hour)
 	if v := r.URL.Query().Get("from"); v != "" {
 		t, err := time.Parse(time.RFC3339, v)
@@ -64,7 +68,7 @@ func (s *Server) defectRateByProduct(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var out []productDefectRow
-	err := s.withTenant(r.Context(), sess.TenantID, func(q Querier) error {
+	err := s.withTenant(r.Context(), pool, sess.TenantID, func(q Querier) error {
 		rows, err := q.Query(r.Context(), defectRateByProductSQL, from, to)
 		if err != nil {
 			return err

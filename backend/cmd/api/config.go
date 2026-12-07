@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -20,6 +21,12 @@ type Config struct {
 	AppMaxConns  int32
 	AuthMaxConns int32
 	Mode         TenantMode
+
+	// DedicatedURLs maps a db_key from auth.tenant_databases (e.g "ironvale") to the
+	// connection URL of that tenant's own database. It muse use the same lineview_app
+	// role as AppURL, never a superuser, or RLS is bypassed.
+	// Set as JSON in DEDICATED_DB_URLS: {"ironvale": "postgres://...."}. Optional
+	DedicatedURLs map[string]string
 }
 
 func loadConfig() (Config, error) {
@@ -37,6 +44,22 @@ func loadConfig() (Config, error) {
 	}
 	if c.Mode != ModeSafe && c.Mode != ModeUnsafe {
 		return c, fmt.Errorf("TENANT_MODE must be %q or %q, got %q", ModeSafe, ModeUnsafe, c.Mode)
+	}
+
+	if raw := os.Getenv("DEDICATED_DB_URLS"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &c.DedicatedURLs); err != nil {
+			return c, fmt.Errorf("DEDICATED_DB_URLS must be a JSON object of db_key -> URL: %w", err)
+		}
+		for key, url := range c.DedicatedURLs {
+			// "shared" is reserved: poolFor routes it to the shared pool, so a
+			// dedicated database under that name could never be reached.
+			if key == "" || key == "shared" {
+				return c, fmt.Errorf("DEDICATED_DB_URLS: invalid db_key %q", key)
+			}
+			if url == "" {
+				return c, fmt.Errorf("DEDICATED_DB_URLS: empty URL for %q", key)
+			}
+		}
 	}
 	return c, nil
 }
